@@ -125,6 +125,70 @@ def test_digest_returns_empty_on_no_runs(db: JobRunsDB):
     assert findings == []
 
 
+def test_digest_stale_threshold_respects_weekly_bucket(db: JobRunsDB):
+    """A weekly job with last success 5 days ago must NOT trigger STALE_SUCCESS
+    (threshold for week=14d), while a daily job with same gap MUST."""
+    from cron_sentinel.envelope import SCHEMA_VERSION, ValidationEnvelope
+
+    # weekly job, last success 5 days ago, no run in last 24h
+    weekly_env = ValidationEnvelope(
+        schema_version=SCHEMA_VERSION, status="ok",
+        data={"job_name": "weekly-job", "bucket_strategy": "week"},
+        produced_by="cron_sentinel.runner",
+    )
+    daily_env = ValidationEnvelope(
+        schema_version=SCHEMA_VERSION, status="ok",
+        data={"job_name": "daily-job", "bucket_strategy": "day"},
+        produced_by="cron_sentinel.runner",
+    )
+
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    five_days_ago = (datetime.now(timezone.utc) - timedelta(days=5)).replace(microsecond=0).isoformat()
+    con = sqlite3.connect(db.db_path, isolation_level=None)
+    for jname, env in [("weekly-job", weekly_env), ("daily-job", daily_env)]:
+        con.execute("""
+            INSERT INTO job_runs
+            (job_name, scheduled_for, input_hash, trigger_type, status,
+             envelope_status, started_at, finished_at, envelope_json, created_at)
+            VALUES (?, ?, ?, 'cron', 'success', 'ok', ?, ?, ?, ?)
+        """, (jname, "2026-04-25", f"{jname}-h",
+              five_days_ago, five_days_ago, env.to_json(), five_days_ago))
+    con.close()
+
+    findings = detect(db, hours=24)
+    stale = {(f.code, f.job_name) for f in findings if f.code == "STALE_SUCCESS"}
+    assert ("STALE_SUCCESS", "daily-job") in stale, "daily job 5d stale should fire"
+    assert ("STALE_SUCCESS", "weekly-job") not in stale, "weekly job 5d should NOT fire"
+
+
+def test_digest_skips_once_bucket_strategy(db: JobRunsDB):
+    """Jobs with bucket_strategy='once' have no recurrence, so STALE_SUCCESS must skip them."""
+    from cron_sentinel.envelope import SCHEMA_VERSION, ValidationEnvelope
+
+    once_env = ValidationEnvelope(
+        schema_version=SCHEMA_VERSION, status="ok",
+        data={"job_name": "manual-fix", "bucket_strategy": "once"},
+        produced_by="cron_sentinel.runner",
+    )
+
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    long_ago = (datetime.now(timezone.utc) - timedelta(days=30)).replace(microsecond=0).isoformat()
+    con = sqlite3.connect(db.db_path, isolation_level=None)
+    con.execute("""
+        INSERT INTO job_runs
+        (job_name, scheduled_for, input_hash, trigger_type, status,
+         envelope_status, started_at, finished_at, envelope_json, created_at)
+        VALUES (?, ?, ?, 'manual', 'success', 'ok', ?, ?, ?, ?)
+    """, ("manual-fix", "2026-04-01", "manual-h",
+          long_ago, long_ago, once_env.to_json(), long_ago))
+    con.close()
+
+    findings = detect(db, hours=24)
+    assert not any(f.job_name == "manual-fix" for f in findings)
+
+
 def test_digest_run_persists_envelope(db_path: Path, db: JobRunsDB):
     os.environ["CRON_SENTINEL_DB"] = str(db_path)
     try:

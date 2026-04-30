@@ -51,9 +51,20 @@ from .job_runs import JobRunRow, JobRunsDB
 JOB_NAME = "cron-sentinel-digest"
 
 RECURRING_MIN_COUNT = 3
-STALE_SUCCESS_DAYS = 3
+STALE_SUCCESS_DAYS = 3            # default; bucket-aware override below
 WARN_SPIKE_RATIO = 0.5
 FAIL_RATE_THRESHOLD = 0.5
+
+# STALE_SUCCESS threshold calibrated per bucket strategy.
+# A weekly job isn't stale at 3 days — it is around 2 weeks.
+# A 'once' job has no recurring expectation, so it is excluded from STALE checks.
+STALE_SUCCESS_DAYS_BY_BUCKET = {
+    "hour": 1,
+    "day": 3,
+    "week": 14,
+    "month": 45,
+    # "once": skip
+}
 
 Severity = Literal["info", "warn", "critical"]
 
@@ -74,6 +85,33 @@ def _group_by_job(runs: list[JobRunRow]) -> dict[str, list[JobRunRow]]:
     for r in runs:
         d[r.job_name].append(r)
     return d
+
+
+def _last_bucket_strategy(db: JobRunsDB, job_name: str) -> str | None:
+    """Read bucket_strategy from the last run's envelope_json that has it.
+    Returns None if no run for this job_name was produced by the runner."""
+    import json as _json
+    import sqlite3 as _sql
+    try:
+        with _sql.connect(db.db_path) as con:
+            con.row_factory = _sql.Row
+            rows = con.execute(
+                "SELECT envelope_json FROM job_runs "
+                "WHERE job_name=? AND envelope_json IS NOT NULL "
+                "ORDER BY id DESC LIMIT 5",
+                (job_name,),
+            ).fetchall()
+        for r in rows:
+            try:
+                env = _json.loads(r["envelope_json"])
+                bs = (env.get("data") or {}).get("bucket_strategy")
+                if bs:
+                    return bs
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
 
 
 def _consecutive_fail_streak(runs: list[JobRunRow]) -> tuple[int, str | None]:
@@ -102,9 +140,8 @@ def _consecutive_fail_streak(runs: list[JobRunRow]) -> tuple[int, str | None]:
 def detect(db: JobRunsDB, hours: int) -> list[Finding]:
     runs = db.runs_since(hours)
     findings: list[Finding] = []
-    if not runs:
-        return findings
-
+    # NOTE: do not early-return on empty `runs` — STALE_SUCCESS is precisely
+    # the pattern that fires when no run happened in the window.
     by_job = _group_by_job(runs)
     window_start = (datetime.now(timezone.utc) - timedelta(hours=hours)).replace(microsecond=0).isoformat()
     historic_codes = db.all_error_codes_before(window_start)
@@ -170,17 +207,27 @@ def detect(db: JobRunsDB, hours: int) -> list[Finding]:
     for job_name, ls_iso in last_success.items():
         if job_name in by_job:
             continue
+
+        bucket_strategy = _last_bucket_strategy(db, job_name)
+        if bucket_strategy == "once":
+            continue  # one-shot/manual jobs have no recurrence to be stale against
+        threshold = STALE_SUCCESS_DAYS_BY_BUCKET.get(bucket_strategy, STALE_SUCCESS_DAYS)
+
         try:
             ls = datetime.fromisoformat(ls_iso.replace("Z", "+00:00"))
             if ls.tzinfo is None:
                 ls = ls.replace(tzinfo=timezone.utc)
             age_days = (now - ls).days
-            if age_days >= STALE_SUCCESS_DAYS:
+            if age_days >= threshold:
                 findings.append(Finding(
                     code="STALE_SUCCESS", severity="warn",
                     job_name=job_name,
                     message=f"last success {age_days}d ago — job is silent or always failing",
-                    details={"age_days": age_days, "last_success": ls_iso},
+                    details={
+                        "age_days": age_days, "last_success": ls_iso,
+                        "bucket_strategy": bucket_strategy or "unknown",
+                        "threshold_days": threshold,
+                    },
                 ))
         except Exception:
             pass
