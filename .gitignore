@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.env
+job_runs.db
+job_runs.db-wal
+job_runs.db-shm
+*.egg-info/
+build/
+dist/
+.idea/
+.vscode/

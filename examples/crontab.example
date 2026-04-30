@@ -1,0 +1,35 @@
+# cron-sentinel — example crontab
+#
+# Pattern: every job line is rewritten as
+#   <schedule>  python3 -m cron_sentinel.runner --job NAME --bucket day --cmd "ORIGINAL_COMMAND" >> log 2>&1
+#
+# The original script is unchanged. The runner takes care of idempotency,
+# locking, and recording the result into job_runs.db.
+#
+# Set CRON_SENTINEL_DB if you want a non-default location.
+
+CRON_SENTINEL_DB=/var/lib/cron-sentinel/job_runs.db
+CRON_SENTINEL_TZ=Europe/Rome
+
+# nightly DB backup at 03:00
+0 3 * * * /usr/bin/python3 -m cron_sentinel.runner \
+    --job nightly-backup --bucket day \
+    --cmd "/opt/scripts/backup.sh" \
+    >> /var/log/cron-sentinel/nightly-backup.log 2>&1
+
+# hourly health-check (any HTTP endpoint)
+*/15 * * * * /usr/bin/python3 -m cron_sentinel.runner \
+    --job health-check --bucket hour \
+    --cmd "/usr/bin/curl -fsS https://example.com/health" \
+    >> /var/log/cron-sentinel/health-check.log 2>&1
+
+# weekly report Monday at 06:00
+0 6 * * 1 /usr/bin/python3 -m cron_sentinel.runner \
+    --job weekly-report --bucket week \
+    --cmd "/opt/scripts/weekly_report.py" \
+    >> /var/log/cron-sentinel/weekly-report.log 2>&1
+
+# digest at 09:00 every day, posted to Slack
+0 9 * * * /usr/bin/python3 -m cron_sentinel.digest \
+    --hours 24 --webhook "$SLACK_WEBHOOK_URL" --quiet \
+    >> /var/log/cron-sentinel/digest.log 2>&1

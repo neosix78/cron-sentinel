@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cron-sentinel"
+version = "0.1.0"
+description = "Lightweight guardrail wrapper for cron jobs: idempotency, locking, structured envelopes, and a daily digest of failure patterns."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Frank Scavone" }]
+keywords = ["cron", "scheduler", "idempotency", "observability", "sqlite"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Monitoring",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.scripts]
+cron-sentinel = "cron_sentinel.cli:main"
+cron-sentinel-run = "cron_sentinel.runner:main"
+cron-sentinel-digest = "cron_sentinel.digest:main"
+
+[project.urls]
+Homepage = "https://github.com/neosix78/cron-sentinel"
+Issues = "https://github.com/neosix78/cron-sentinel/issues"
+
+[tool.setuptools.packages.find]
+include = ["cron_sentinel*"]
+
+[tool.setuptools.package-data]
+cron_sentinel = ["migrations/*.sql"]
